@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice RAG AI</title>
+    <style>
+        :root {
+            --bg-color: #1a1a1a;
+            --panel-bg: #2d2d2d;
+            --text-color: #e0e0e0;
+            --accent-color: #4a90e2;
+            --user-bg: #2b5278;
+            --ai-bg: #383838;
+        }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        header {
+            text-align: center;
+            padding: 15px;
+            background-color: var(--panel-bg);
+            border-bottom: 1px solid #444;
+            font-weight: bold;
+            font-size: 1.2rem;
+        }
+        #chat-container {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+        .message {
+            max-width: 80%;
+            padding: 12px 16px;
+            border-radius: 12px;
+            line-height: 1.5;
+            animation: fadeIn 0.3s ease-in-out;
+        }
+        .message.user {
+            background-color: var(--user-bg);
+            align-self: flex-end;
+            border-bottom-right-radius: 2px;
+        }
+        .message.ai {
+            background-color: var(--ai-bg);
+            align-self: flex-start;
+            border-bottom-left-radius: 2px;
+        }
+        .message.system {
+            align-self: center;
+            background-color: transparent;
+            color: #888;
+            font-style: italic;
+            font-size: 0.9rem;
+        }
+        #controls {
+            padding: 20px;
+            background-color: var(--panel-bg);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 20px;
+        }
+        #mic-btn {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            background-color: var(--accent-color);
+            border: none;
+            cursor: pointer;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            transition: all 0.3s;
+            box-shadow: 0 4px 10px rgba(74, 144, 226, 0.3);
+        }
+        #mic-btn:hover {
+            background-color: #357abd;
+        }
+        #mic-btn.recording {
+            background-color: #e74c3c;
+            animation: pulse 1.5s infinite;
+        }
+        #mic-btn svg {
+            width: 30px;
+            height: 30px;
+            fill: white;
+        }
+        #status {
+            color: #888;
+            font-size: 0.9rem;
+        }
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(231, 76, 60, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0); }
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body>
+
+    <header>DeepSeek Voice AI</header>
+    
+    <div id="chat-container">
+        <div class="message system">Нажмите на микрофон и говорите. Запись остановится автоматически при тишине.</div>
+    </div>
+
+    <div id="controls">
+        <span id="status">Готов к записи</span>
+        <button id="mic-btn">
+            <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z"/><path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
+        </button>
+    </div>
+
+    <script>
+        const micBtn = document.getElementById('mic-btn');
+        const statusText = document.getElementById('status');
+        const chatContainer = document.getElementById('chat-container');
+        
+        let mediaRecorder;
+        let audioChunks = [];
+        let isRecording = false;
+        let socket;
+
+        function connectWebSocket() {
+            socket = new WebSocket(`ws://${window.location.host}/ws/voice`);
+            
+            socket.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+                
+                if (data.type === 'transcription') {
+                    addMessage(data.text, 'user');
+                    statusText.textContent = 'Думаю...';
+                } 
+                else if (data.type === 'answer') {
+                    addMessage(data.text, 'ai');
+                    
+                    if (data.audio) {
+                        const audio = new Audio("data:audio/mp3;base64," + data.audio);
+                        audio.play();
+                    }
+                    statusText.textContent = 'Готов к записи';
+                }
+                else if (data.type === 'error') {
+                    statusText.textContent = 'Ошибка: ' + data.message;
+                }
+            };
+
+            socket.onclose = function() {
+                statusText.textContent = 'Соединение потеряно';
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        function addMessage(text, sender) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${sender}`;
+            msgDiv.textContent = text;
+            chatContainer.appendChild(msgDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        micBtn.addEventListener('click', async () => {
+            if (!isRecording) {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    mediaRecorder = new MediaRecorder(stream);
+                    audioChunks = [];
+
+                    mediaRecorder.ondataavailable = event => {
+                        audioChunks.push(event.data);
+                    };
+
+                    mediaRecorder.onstop = () => {
+                        const audioBlob = new Blob(audioChunks, { type: 'audio/wav' });
+                        statusText.textContent = 'Отправка на сервер...';
+                        socket.send(audioBlob);
+                    };
+
+                    mediaRecorder.start();
+                    isRecording = true;
+                    micBtn.classList.add('recording');
+                    statusText.textContent = 'Запись... Говорите';
+                    
+                    setTimeout(() => {
+                        if (isRecording) stopRecording();
+                    }, 5000); 
+
+                } catch (err) {
+                    statusText.textContent = 'Ошибка доступа к микрофону';
+                    console.error(err);
+                }
+            } else {
+                stopRecording();
+            }
+        });
+
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+                mediaRecorder.stream.getTracks().forEach(track => track.stop());
+            }
+            isRecording = false;
+            micBtn.classList.remove('recording');
+            statusText.textContent = 'Обработка...';
+        }
+
+        connectWebSocket();
+    </script>
+</body>
+</html>
